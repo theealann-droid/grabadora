@@ -1,0 +1,108 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pruebas</title>
+<body style="margin:0;background:#000">
+<pre id="out" style="color:#fff;display:none"></pre>
+<iframe id="app" style="border:0;width:100vw;height:100vh;display:block"></iframe>
+<script type="module">
+import { LoudnessMeter, EnhanceChain, computeRmsDb, outputRmsDb, detectSilences, percentile, WIN_SEC } from '../dsp.js';
+import * as EDL from '../edl.js';
+import { WavWriter } from '../wav.js';
+import * as DB from '../storage.js';
+const R = {}; const out = document.getElementById('out');
+const log = (k, v) => { R[k] = v; out.textContent = JSON.stringify(R); };
+try {
+  const sr = 48000;
+  // 1) LUFS: seno 1 kHz a -20 dBFS mono -> -23.01 LUFS esperado (BS.1770)
+  const n = sr * 10, s = new Float32Array(n);
+  for (let i = 0; i < n; i++) s[i] = 0.1 * Math.sin(2 * Math.PI * 1000 * i / sr);
+  const m = new LoudnessMeter(sr, 1); m.push([s], n); log('lufs_seno_-20dBFS', +m.integrated().toFixed(2));
+  const m44 = new LoudnessMeter(44100, 1); const s44 = new Float32Array(441000);
+  for (let i = 0; i < s44.length; i++) s44[i] = 0.1 * Math.sin(2 * Math.PI * 1000 * i / 44100);
+  m44.push([s44], s44.length); log('lufs_seno_44k', +m44.integrated().toFixed(2));
+  // 2) EDL
+  let segs = [[0, 1000]];
+  segs = EDL.deleteRange(segs, 100, 200); log('del', JSON.stringify(segs));
+  segs = EDL.split(segs, 500); log('split', JSON.stringify(segs));
+  log('total', EDL.total(segs));
+  log('trim', JSON.stringify(EDL.trim(segs, 50, 600)));
+  log('many', JSON.stringify(EDL.deleteMany([[0, 1000]], [[100, 200], [500, 600]])));
+  // render sin cortes = fuente
+  const src = new Float32Array(4000); for (let i = 0; i < 4000; i++) src[i] = Math.sin(i * 0.01);
+  const o1 = [new Float32Array(4000)];
+  EDL.renderInto([src], 4000, [[0, 2000], [2000, 4000]], EDL.cumulative([[0, 2000], [2000, 4000]]), 0, 4000, o1, 240);
+  let md = 0; for (let i = 0; i < 4000; i++) md = Math.max(md, Math.abs(o1[0][i] - src[i])); log('render_contiguo_maxdiff', md);
+  // corte en ruido de nivel constante: con fundido de potencia constante el RMS en la unión no cae
+  const nz = new Float32Array(48000); for (let i = 0; i < nz.length; i++) nz[i] = (Math.random() * 2 - 1) * 0.5;
+  const sg = [[0, 20000], [30000, 48000]], cm = EDL.cumulative(sg), tot = EDL.total(sg);
+  const o2 = [new Float32Array(tot)];
+  // render en bloques irregulares para probar continuidad entre bloques
+  const blk = [new Float32Array(777)]; let p = 0;
+  while (p < tot) { const k = Math.min(777, tot - p); EDL.renderInto([nz], 48000, sg, cm, p, k, blk, 240); o2[0].set(blk[0].subarray(0, k), p); p += k; }
+  const full = [new Float32Array(tot)]; EDL.renderInto([nz], 48000, sg, cm, 0, tot, full, 240);
+  let bd = 0; for (let i = 0; i < tot; i++) bd = Math.max(bd, Math.abs(full[0][i] - o2[0][i])); log('render_bloques_vs_entero', bd);
+  const rms = (a, s0, e0) => { let q = 0; for (let i = s0; i < e0; i++) q += a[i] * a[i]; return Math.sqrt(q / (e0 - s0)); };
+  log('rms_union_vs_normal', +(rms(o2[0], 20000 - 240, 20000 + 240) / rms(o2[0], 5000, 15000)).toFixed(3));
+  // 3) WAV
+  const w = new WavWriter(48000, 1, 24); w.push([new Float32Array([0, 0.5, -1, 1])], 4);
+  const ab = new Uint8Array(await w.blob().arrayBuffer());
+  log('wav24_bytes', ab.length); log('wav24_muestra2', [ab[47], ab[48], ab[49]].join(','));
+  const w16 = new WavWriter(44100, 2, 16); w16.push([new Float32Array(10), new Float32Array(10)], 10);
+  const h = new DataView(await w16.blob().arrayBuffer()); log('wav16', [h.byteLength, h.getUint32(24, true), h.getUint16(22, true), h.getUint16(34, true)].join(','));
+  // 4) silencios sobre prueba.wav (PCM16)
+  const buf = new DataView(await (await fetch('prueba.wav')).arrayBuffer());
+  const N = (buf.byteLength - 44) / 2, d = new Float32Array(N);
+  for (let i = 0; i < N; i++) d[i] = buf.getInt16(44 + 2 * i, true) / 32768;
+  const rr = computeRmsDb([d], N, 48000);
+  const db = outputRmsDb(rr, [[0, N]]);
+  const thr = percentile(db, 10) + 6;
+  const sil = detectSilences(db, WIN_SEC, { thr, minSil: 0.5, keep: 0.25, padB: 0.05, padA: 0.05 });
+  log('sil_thr', +thr.toFixed(2));
+  log('silencios', sil.map(x => [+x.a.toFixed(2), +x.b.toFixed(2), +x.cutA.toFixed(3), +x.cutB.toFixed(3)]));
+  // 5) worker completo: carga, silencios, análisis, exportación con mejora
+  const wk = new Worker('../engine-worker.js', { type: 'module' });
+  let seq = 1; const pend = new Map();
+  wk.onmessage = e => { const f = pend.get(e.data.req); if (f && e.data.type !== 'progress') { pend.delete(e.data.req); f(e.data); } };
+  const call = (type, pl = {}, tr = []) => new Promise(res => { const req = seq++; pend.set(req, res); wk.postMessage({ type, req, ...pl }, tr); });
+  const t0 = performance.now();
+  const ld = await call('loadData', { id: 'x', sr: 48000, data: [d.slice()] });
+  log('worker_load', [ld.type, ld.length, ld.peaks.length, +ld.floorDb.toFixed(1)].join(','));
+  wk.postMessage({ type: 'edl', segs: [[0, N]], ver: 1 });
+  const ws = await call('silences', { opts: { thr: null, minSil: 0.5, keep: 0.25, padB: 0.05, padA: 0.05 } });
+  log('worker_sil', ws.list.length + ' @ ' + ws.thr.toFixed(2));
+  const cuts = ws.list.map(s => [Math.round(s.cutA * 48000), Math.round(s.cutB * 48000)]);
+  const ns = EDL.deleteMany([[0, N]], cuts);
+  log('dur_antes_despues', (N / 48000).toFixed(2) + ' -> ' + (EDL.total(ns) / 48000).toFixed(2));
+  wk.postMessage({ type: 'edl', segs: ns, ver: 2 });
+  const an = await call('analyze');
+  log('analisis', { L1: +an.L1.toFixed(2), L2: +an.L2.toFixed(2), pre: +an.preGainDb.toFixed(2), fin: +an.finalGainDb.toFixed(2), expThr: +an.expThr.toFixed(1) });
+  const ex = await call('export', { bits: 24, enh: true });
+  log('export_mejorado', { bytes: ex.blob.size, lufs: +ex.lufs.toFixed(2), pico: +ex.peakDb.toFixed(2), esperadoBytes: 44 + EDL.total(ns) * 3 });
+  const ex2 = await call('export', { bits: 16, enh: false });
+  log('export_crudo', { bytes: ex2.blob.size, lufs: +ex2.lufs.toFixed(2) });
+  const rb = await call('render', { outStart: 1000, n: 8192, enh: true, reset: true, gen: 1 });
+  log('render_bloque', [rb.raw.length, rb.raw[0].length, !!rb.proc].join(','));
+  log('worker_ms', Math.round(performance.now() - t0));
+  // 6) app: guarda prueba.wav en la biblioteca y la abre en el editor
+  const id = 'prueba-' + Date.now();
+  await DB.putRec({ id, name: 'Entrevista de prueba', created: Date.now(), sampleRate: 48000, channels: 1, length: N, status: 'lista', edl: null });
+  await DB.putChunk(id, 0, [d]);
+  const fr = document.getElementById('app');
+  fr.src = '../index.html';
+  await new Promise(r => fr.onload = r);
+  const W = fr.contentWindow;
+  for (let i = 0; i < 100 && !W.__ready; i++) await new Promise(r => setTimeout(r, 50));
+  await W.__app.openRec(id);
+  await new Promise(r => setTimeout(r, 900));
+  const cur = W.__app.cur;
+  log('app_editor', { total: cur.total, sil: cur.sil ? cur.sil.length : null });
+  if (location.hash === '#sel') { cur.sel = { a: 48000 * 4, b: 48000 * 5.2 }; W.__app.wv.setSel(cur.sel); cur.head = 48000 * 2.4; W.__app.wv.setHead(cur.head); }
+  if (location.hash === '#rec') { W.document.getElementById('btnNew').click(); }
+  await new Promise(r => setTimeout(r, 400));
+  log('errores', W.__err.concat(window.__err || []));
+} catch (e) { log('EXCEPCION', String(e && e.stack || e)); }
+document.title = 'LISTO'; console.log('RESULTADO ' + JSON.stringify(R));
+out.style.display = location.hash === '#txt' ? 'block' : 'none';
+if (location.hash === '#txt') document.getElementById('app').style.display = 'none';
+</script>
+</body>

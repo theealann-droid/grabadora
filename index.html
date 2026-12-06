@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07090f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Grabadora">
+<title>Grabadora</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="icon" href="icon-256.png" type="image/png" sizes="256x256">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar live-glass">
+  <button class="btn icon only-narrow" id="btnLib" aria-label="Biblioteca">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <div class="brand"><img src="icon.svg" alt=""><span>Grabadora</span></div>
+  <div class="spacer"></div>
+  <span class="status" id="status"></span>
+  <label class="btn ghost" id="btnImport">
+    <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Importar</span>
+    <input type="file" id="fileImport" accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg,.flac" multiple hidden>
+  </label>
+  <button class="btn rec-cta" id="btnNew"><i class="dot"></i><span>Nueva grabación</span></button>
+</header>
+
+<div class="layout">
+  <aside class="lib glass" id="lib">
+    <div class="lib-head"><h2>Biblioteca</h2><span class="muted small" id="libCount"></span></div>
+    <ul class="rec-list" id="recList"></ul>
+    <p class="muted small empty-lib" id="libEmpty">Aún no hay grabaciones. Graba o importa un archivo de audio.</p>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+
+  <main class="main">
+    <!-- Bienvenida -->
+    <section id="vEmpty" class="view">
+      <div class="hero glass">
+        <h1>Graba y edita tu voz</h1>
+        <p class="muted">Audio sin pérdida, cortes limpios, eliminación de silencios y mejora de voz. Todo se procesa en este equipo.</p>
+        <div class="row gap">
+          <button class="btn rec-cta big" id="btnNew2"><i class="dot"></i><span>Nueva grabación</span></button>
+          <label class="btn big"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Importar audio</span>
+            <input type="file" id="fileImport2" accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg,.flac" multiple hidden></label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Grabadora -->
+    <section id="vRec" class="view" hidden>
+      <div class="rec-grid">
+        <div class="glass card rec-setup">
+          <h3>Entrada</h3>
+          <label class="field"><span>Micrófono</span><select id="micSel"></select></label>
+          <label class="field"><span>Nombre de la toma</span><input id="recName" type="text" maxlength="80"></label>
+          <div class="switches">
+            <label class="switch"><input type="checkbox" id="optNs"><i></i><span>Supresión de ruido</span></label>
+            <label class="switch"><input type="checkbox" id="optEc"><i></i><span>Cancelación de eco</span></label>
+            <label class="switch"><input type="checkbox" id="optAgc"><i></i><span>Ganancia automática</span></label>
+          </div>
+          <p class="muted small">Todo apagado = calidad pura del micrófono (recomendado). La mejora de voz se aplica después, al editar.</p>
+          <p class="warn small" id="recInsecure" hidden>Para grabar, abre la app en este equipo con <b>http://localhost:8765</b> o por HTTPS. Desde la red local el navegador bloquea el micrófono; la edición sí funciona.</p>
+        </div>
+        <div class="glass card rec-main">
+          <div class="timer" id="recTimer">00:00.0</div>
+          <div class="rec-state" id="recState">Micrófono apagado</div>
+          <div class="meter-wrap">
+            <canvas id="meter" class="meter"></canvas>
+            <button class="clip" id="clipLed" title="Saturación (toca para reiniciar)">SAT</button>
+          </div>
+          <canvas id="liveWave" class="live-wave"></canvas>
+          <div class="row center gap rec-btns">
+            <button class="btn big" id="btnMon">Activar micrófono</button>
+            <button class="btn rec-big" id="btnRec" aria-label="Grabar"><i></i></button>
+            <button class="btn big" id="btnPause" disabled>Pausa</button>
+            <button class="btn big" id="btnStop" disabled>Detener</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Editor -->
+    <section id="vEdit" class="view" hidden>
+      <div class="edit-head">
+        <input id="edName" class="title-input" type="text" maxlength="80" aria-label="Nombre">
+        <span class="muted small" id="edInfo"></span>
+      </div>
+      <div class="glass wave-card">
+        <div class="wave" id="wave"></div>
+        <div class="overview" id="overview"></div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="tSil">Eliminar silencios</button>
+        <button class="tab" data-tab="tEnh">Mejora de voz</button>
+        <button class="tab" data-tab="tExp">Exportar</button>
+      </div>
+
+      <div class="glass card panel" id="tSil">
+        <div class="pgrid">
+          <label class="field"><span>Umbral <b id="vThr"></b></span><input type="range" id="sThr" min="-80" max="-10" step="0.5"></label>
+          <label class="field"><span>Silencio mínimo <b id="vMin"></b></span><input type="range" id="sMin" min="0.2" max="3" step="0.05" value="0.5"></label>
+          <label class="field"><span>Dejar pausa de <b id="vKeep"></b></span><input type="range" id="sKeep" min="0" max="1.5" step="0.05" value="0.25"></label>
+          <label class="field"><span>Margen antes <b id="vPadB"></b></span><input type="range" id="sPadB" min="0" max="0.3" step="0.01" value="0.05"></label>
+          <label class="field"><span>Margen después <b id="vPadA"></b></span><input type="range" id="sPadA" min="0" max="0.3" step="0.01" value="0.05"></label>
+        </div>
+        <div class="row gap wrap sil-actions">
+          <button class="btn" id="silAuto">Umbral automático</button>
+          <button class="btn" id="silAll">Todos</button>
+          <button class="btn" id="silNone">Ninguno</button>
+          <span class="sil-sum" id="silSum">—</span>
+          <div class="spacer"></div>
+          <button class="btn ghost" id="silHide">Ocultar vista previa</button>
+          <button class="btn primary" id="silApply" disabled>Aplicar</button>
+        </div>
+        <p class="muted small">Los tramos rojos se eliminarán. Toca uno para conservarlo o volver a marcarlo.</p>
+      </div>
+
+      <div class="glass card panel" id="tEnh" hidden>
+        <div class="row gap wrap">
+          <label class="switch big"><input type="checkbox" id="enhOn"><i></i><span>Mejora de voz</span></label>
+          <div class="seg" id="abSeg">
+            <button class="seg-b" data-ab="0">Original</button>
+            <button class="seg-b active" data-ab="1">Mejorada</button>
+          </div>
+          <span class="muted small" id="enhInfo"></span>
+        </div>
+        <p class="muted small">Cadena: paso-alto 80 Hz · expansor suave bajo el piso de ruido (máx. −12 dB) · compresor 3:1 · normalización a −16 LUFS (BS.1770, filtro K con gating) · limitador a −1 dBFS. Escucha A/B al instante mientras reproduces.</p>
+      </div>
+
+      <div class="glass card panel" id="tExp" hidden>
+        <div class="row gap wrap">
+          <div class="seg" id="fmtSeg">
+            <button class="seg-b active" data-fmt="wav24">WAV 24 bits</button>
+            <button class="seg-b" data-fmt="wav16">WAV 16 bits</button>
+            <button class="seg-b" data-fmt="comp" id="fmtComp">Liviano</button>
+          </div>
+          <label class="switch"><input type="checkbox" id="expEnh"><i></i><span>Con mejora de voz</span></label>
+          <div class="spacer"></div>
+          <button class="btn primary" id="btnExport">Exportar</button>
+        </div>
+        <p class="muted small" id="expNote">WAV sin compresión, ideal para editar o publicar.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer class="transport live-glass" id="transport" hidden>
+  <div class="tgroup">
+    <button class="btn icon" id="bUndo" title="Deshacer (Ctrl+Z)" aria-label="Deshacer"><svg viewBox="0 0 24 24"><path d="M9 7H4v-5M4.5 7A8 8 0 1 1 4 13"/></svg></button>
+    <button class="btn icon" id="bRedo" title="Rehacer (Ctrl+Shift+Z)" aria-label="Rehacer"><svg viewBox="0 0 24 24"><path d="M15 7h5v-5M19.5 7A8 8 0 1 0 20 13"/></svg></button>
+  </div>
+  <div class="tgroup">
+    <button class="btn icon" id="bBack" title="Atrás 5 s (J)" aria-label="Atrás 5 segundos"><svg viewBox="0 0 24 24"><path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z"/></svg></button>
+    <button class="btn icon play" id="bPlay" title="Reproducir (Espacio)" aria-label="Reproducir"><svg viewBox="0 0 24 24" class="i-play"><path d="M7 4l13 8-13 8z"/></svg><svg viewBox="0 0 24 24" class="i-pause"><path d="M7 4h4v16H7zM14 4h4v16h-4z"/></svg></button>
+    <button class="btn icon" id="bFwd" title="Más rápido (L)" aria-label="Adelante"><svg viewBox="0 0 24 24"><path d="M4 6l7 6-7 6zM13 6l7 6-7 6z"/></svg></button>
+    <span class="tc" id="tc">0:00.00</span><span class="rate" id="rate"></span>
+  </div>
+  <div class="tgroup">
+    <button class="btn" id="bSplit" title="Dividir en el cabezal (S)">Dividir</button>
+    <button class="btn" id="bDel" title="Borrar selección (Supr)" disabled>Borrar</button>
+    <button class="btn" id="bTrim" title="Recortar a la selección" disabled>Recortar</button>
+  </div>
+  <div class="tgroup">
+    <button class="btn icon" id="bZo" aria-label="Alejar"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+    <button class="btn" id="bFit">Ajustar</button>
+    <button class="btn icon" id="bZi" aria-label="Acercar"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+  </div>
+</footer>
+
+<div class="busy" id="busy" hidden>
+  <div class="busy-card glass">
+    <div class="busy-t" id="busyT">Procesando…</div>
+    <div class="bar"><i id="busyBar"></i></div>
+    <button class="btn ghost" id="busyCancel" hidden>Cancelar</button>
+  </div>
+</div>
+
+<dialog id="dlg" class="dlg">
+  <form method="dialog" class="dlg-card">
+    <h3 id="dlgT"></h3>
+    <p class="muted" id="dlgP"></p>
+    <input type="text" id="dlgIn" maxlength="80" hidden>
+    <div class="row gap end" id="dlgBtns"></div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
